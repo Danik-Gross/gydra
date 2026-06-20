@@ -1,0 +1,926 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>∴ GYDRA SLARK ∴ [MEMBRANE_ELASTICITY_CORE]</title>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/p5.js/1.9.0/p5.min.js"></script>
+    <style>
+        body { margin: 0; padding: 0; overflow: hidden; background-color: #010204; }
+        canvas { display: block; }
+    </style>
+</head>
+<body>
+
+<script>
+/**
+ * ∴ GYDRA SLARK ∴ [MEMBRANE_ELASTICITY_CORE]
+ * * Убрано ограничение на клик: теперь кванты можно спавнить внутри Красной зоны.
+ * * Реализована упругая LY-мембрана звеньев: кванты физически отражаются от всех сегментов щупалец.
+ * * Сохранен полный Hunt-протокол: форсаж носиков, паническое сжатие и ускорение квантов до предела minR.
+ */
+
+let gydra;
+let targets = [];
+const NUM_TENTACLES = 6; 
+const MAX_TARGETS = 32; 
+let baseScale;
+
+let scoreGydra = 0; // CATCH
+let scoreQuants = 0; // PASS
+
+let RED_ZONE_RADIUS; 
+let HYDRA_NA_RADIUS; 
+
+function setup() {
+    createCanvas(windowWidth, windowHeight);
+    calculateScale();
+    initSystemCore();
+    background(1, 2, 4); 
+}
+
+function initSystemCore() {
+    targets = [];
+    scoreGydra = 0;
+    scoreQuants = 0;
+    
+    gydra = new Gydra(0, 0);
+    
+    for (let i = 0; i < 18; i++) {
+        spawnQuantumOutsideCenter();
+    }
+}
+
+function draw() {
+    push();
+    translate(width / 2, height / 2);
+    
+    fill(1, 2, 4, 38); 
+    rect(-width/2, -height/2, width, height);
+    
+    drawRustGrain(); 
+    drawAnomalyField();
+    
+    // Взаимодействия квантов между собой (NA/LY + Джеты)
+    applyQuantumInteractions();
+    
+    // 🎯 НОВАЯ ФИЗИКА: Упругое отражение квантов от мембраны звеньев щупалец
+    applyTentacleMembranePhysics();
+    
+    if (targets.length < 12) {
+        spawnQuantumOutsideCenter();
+    }
+    
+    let nosikPositions = gydra.getNosikPositions();
+    for (let i = targets.length - 1; i >= 0; i--) {
+        targets[i].update(createVector(0, 0), nosikPositions);
+        targets[i].display();
+        
+        if (targets[i].isDead()) {
+            targets.splice(i, 1);
+        }
+    }
+    
+    gydra.update(targets);
+    gydra.display();
+    
+    pop();
+    
+    drawSlarkInterface();
+}
+
+function spawnQuantumOutsideCenter() {
+    let angle = random(TWO_PI);
+    let r = random(RED_ZONE_RADIUS * 1.2, max(width, height) * 0.55);
+    let x = cos(angle) * r;
+    let y = sin(angle) * r;
+    targets.push(new QuantumParticle(x, y));
+}
+
+function drawAnomalyField() {
+    push();
+    let pulseFactor = sin(frameCount * 0.025) * 5 * baseScale;
+    let dynamicRadius = RED_ZONE_RADIUS + pulseFactor;
+    
+    let coreGlowRad = gydra.dynamicR ? gydra.dynamicR * 1.2 : 45 * baseScale;
+
+    let grad = drawingContext.createRadialGradient(0, 0, coreGlowRad, 0, 0, dynamicRadius);
+    
+    let alphaCore = 30 + sin(frameCount * 0.02) * 6; 
+    grad.addColorStop(0, `rgba(255, 12, 70, ${alphaCore / 255})`);
+    grad.addColorStop(0.3, `rgba(120, 0, 170, ${(alphaCore * 0.4) / 255})`);
+    grad.addColorStop(0.75, `rgba(0, 30, 100, ${(alphaCore * 0.12) / 255})`);
+    grad.addColorStop(1, 'rgba(1, 2, 4, 0)'); 
+    
+    drawingContext.fillStyle = grad;
+    noStroke();
+    ellipse(0, 0, dynamicRadius * 2);
+    pop();
+}
+
+function drawRustGrain() {
+    push();
+    stroke(255, 255, 255, random(1, 6));
+    strokeWeight(1);
+    for (let i = 0; i < 6; i++) {
+        point(random(-width/2, width/2), random(-height/2, height/2));
+    }
+    pop();
+}
+
+function applyQuantumInteractions() {
+    push();
+    noFill();
+    
+    for (let i = 0; i < targets.length; i++) {
+        for (let j = i + 1; j < targets.length; j++) {
+            let p1 = targets[i];
+            let p2 = targets[j];
+            
+            let d = p5.Vector.dist(p1.pos, p2.pos);
+            let maxNaDist = p1.naRadius + p2.naRadius;
+            
+            if (d < maxNaDist && d > 1.0) {
+                let combinedLyRadius = p1.lyRadius + p2.lyRadius;
+                let forceVec = p5.Vector.sub(p2.pos, p1.pos).normalize();
+                
+                let midX = (p1.pos.x + p2.pos.x) / 2;
+                let midY = (p1.pos.y + p2.pos.y) / 2;
+                
+                let n = noise(p1.noiseSeed * 0.3, p2.noiseSeed * 0.3, frameCount * 0.004);
+                let offset = d * 0.2 * (n - 0.5);
+                
+                let m1 = p1.baseR;
+                let m2 = p2.baseR;
+                
+                if (d < combinedLyRadius) {
+                    let jetThreshold = combinedLyRadius * 0.35;
+                    if (d < jetThreshold) {
+                        p1.triggerJet();
+                        p2.triggerJet();
+                        
+                        let jetForce = (m1 * m2) / (d * 0.1) * 0.8 * baseScale;
+                        p1.acc.add(p5.Vector.mult(forceVec, -jetForce * 0.3));
+                        p2.acc.add(p5.Vector.mult(forceVec, jetForce * 0.3));
+                        
+                        stroke(255, 240, 180, 200);
+                        strokeWeight(2.5 * baseScale);
+                        line(p1.pos.x, p1.pos.y, p2.pos.x, p2.pos.y);
+                        continue;
+                    }
+                    
+                    let lyForceMag = ((m1 + m2) / d) * 1.5 * baseScale;
+                    lyForceMag = constrain(lyForceMag, 0.1, 4.0);
+                    
+                    p1.acc.add(p5.Vector.mult(forceVec, -lyForceMag * 0.5));
+                    p2.acc.add(p5.Vector.mult(forceVec, lyForceMag * 0.5));
+                    
+                    stroke(170, 50, 250, map(d, jetThreshold, combinedLyRadius, 140, 20));
+                    strokeWeight(map(d, jetThreshold, combinedLyRadius, 1.8 * baseScale, 0.4 * baseScale));
+                    beginShape();
+                    vertex(p1.pos.x, p1.pos.y);
+                    quadraticVertex(midX - offset * 1.5, midY + offset * 1.5, p2.pos.x, p2.pos.y);
+                    endShape();
+                    
+                } else {
+                    let naForceMag = ((m1 * m2) / d) * 0.03 * baseScale;
+                    naForceMag = constrain(naForceMag, 0.01, 1.5);
+                    
+                    p1.acc.add(p5.Vector.mult(forceVec, naForceMag * 0.5));
+                    p2.acc.sub(p5.Vector.mult(forceVec, naForceMag * 0.5));
+                    
+                    let alpha = map(d, combinedLyRadius, maxNaDist, 60, 0);
+                    stroke(0, 190, 225, alpha);
+                    strokeWeight(map(d, combinedLyRadius, maxNaDist, 1.2 * baseScale, 0.2 * baseScale));
+                    
+                    beginShape();
+                    vertex(p1.pos.x, p1.pos.y);
+                    quadraticVertex(midX + offset * 2.0, midY + offset * 2.0, p2.pos.x, p2.pos.y);
+                    endShape();
+                }
+            }
+        }
+    }
+    pop();
+}
+
+// 🎯 МЕХАНИКА ОТСКОКА ОТ МЕМБРАНЫ ЩУПАЛЕЦ
+function applyTentacleMembranePhysics() {
+    for (let p of targets) {
+        for (let tent of gydra.tentacles) {
+            // Проверяем все звенья, кроме самого последнего (носик осуществляет CATCH, от него не отскакивают)
+            for (let i = 0; i < tent.numSegments - 1; i++) {
+                let seg = tent.segments[i];
+                let d = p5.Vector.dist(p.pos, seg.pos);
+                let minDist = p.currentR + seg.currentR;
+                
+                if (d < minDist && d > 0.1) {
+                    // Толкающий вектор нормали от центра звена к кванту
+                    let normal = p5.Vector.sub(p.pos, seg.pos).normalize();
+                    
+                    // Выталкивание наружу мембраны во избежание проваливания структуры
+                    let overlap = minDist - d;
+                    p.pos.add(p5.Vector.mult(normal, overlap));
+                    
+                    // Зеркальное отражение вектора скорости: R = V - 2 * (V * N) * N
+                    let dotProd = p.vel.dot(normal);
+                    if (dotProd < 0) { // Квант движется навстречу мембране звена
+                        let reflection = p5.Vector.sub(p.vel, p5.Vector.mult(normal, 2 * dotProd));
+                        // Физический коэффициент бионического упругого отскока
+                        p.vel = reflection.mult(0.85); 
+                    }
+                }
+            }
+        }
+    }
+}
+
+function mousePressed() {
+    let localX = mouseX - width / 2;
+    let localY = mouseY - height / 2;
+    let distToCore = createVector(localX, localY).mag();
+    
+    // Перезапуск ядра по клику в центр
+    if (distToCore < (gydra.dynamicR ? gydra.dynamicR * 1.2 : 40 * baseScale)) {
+        initSystemCore();
+        return;
+    }
+    
+    // 🎯 ШТРИХ 1: Кванты теперь можно ставить БЕЗ ограничений, в том числе внутри Красной зоны
+    if (targets.length < MAX_TARGETS) {
+        targets.push(new QuantumParticle(localX, localY));
+    }
+}
+
+function windowResized() {
+    resizeCanvas(windowWidth, windowHeight);
+    calculateScale();
+    gydra.reposition(0, 0);
+    background(1, 2, 4);
+}
+
+function calculateScale() {
+    baseScale = min(width, height) / 800;
+    RED_ZONE_RADIUS = 260 * baseScale; 
+    HYDRA_NA_RADIUS = 560 * baseScale; 
+}
+
+function getCyberBioColor(factor, alpha) {
+    let colors = [
+        color(16, 2, 60, alpha),       
+        color(5, 25, 135, alpha),     
+        color(0, 110, 195, alpha),    
+        color(0, 195, 220, alpha),    
+        color(5, 240, 155, alpha)     
+    ];
+    let idx = constrain(factor, 0, 1) * (colors.length - 1);
+    let i = floor(idx);
+    let f = idx - i;
+    if (i >= colors.length - 1) return colors[colors.length - 1];
+    if (i < 0) return colors[0];
+    return lerpColor(colors[i], colors[i + 1], f);
+}
+
+function linterp(start, end, amt) { return (1 - amt) * start + amt * end; }
+
+
+// --- КЛАСС КВАНТА ---
+class QuantumParticle {
+    constructor(x, y) {
+        this.pos = createVector(x, y);
+        this.prevPos = this.pos.copy();
+        
+        this.archetype = random(['agile', 'stable', 'heavy']);
+        
+        if (this.archetype === 'agile') {
+            this.baseR = random(9, 12) * baseScale;
+            this.minR = 3.5 * baseScale; 
+            this.nominalSpeed = random(2.6, 3.2); 
+            this.lifespan = random(350, 500); 
+            this.noiseSpeedInc = random(0.02, 0.04); 
+            this.brownianMag = 0.35;
+            this.typeFactor = random(0.75, 0.95); 
+        } else if (this.archetype === 'heavy') {
+            this.baseR = random(23, 28) * baseScale; 
+            this.minR = 9.0 * baseScale; 
+            this.nominalSpeed = random(1.1, 1.4);
+            this.lifespan = random(750, 1050); 
+            this.noiseSpeedInc = random(0.005, 0.01); 
+            this.brownianMag = 0.12;
+            this.typeFactor = random(0.05, 0.2); 
+        } else {
+            this.baseR = random(14, 18) * baseScale;
+            this.minR = 5.5 * baseScale; 
+            this.nominalSpeed = random(1.8, 2.3);
+            this.lifespan = random(550, 800);
+            this.noiseSpeedInc = random(0.01, 0.02); 
+            this.brownianMag = 0.22;
+            this.typeFactor = random(0.35, 0.65);
+        }
+        
+        this.currentR = this.baseR;
+        this.maxLifespan = this.lifespan;
+        this.vel = p5.Vector.random2D().mult(random(0.5, 1.2));
+        this.acc = createVector(0, 0);
+        this.noiseSeed = random(50000);
+        
+        this.lyRadius = this.baseR * random(2.3, 2.8); 
+        this.naRadius = this.baseR * random(5.5, 7.5); 
+        
+        this.jetRecovery = 1.0; 
+        this.isJetActive = false;
+        this.jetTimer = 0;
+    }
+
+    triggerJet() {
+        if (this.jetRecovery >= 0.95) {
+            this.jetRecovery = 0.35; 
+            this.isJetActive = true;
+            this.jetTimer = 12;
+            this.vel.add(p5.Vector.random2D().mult(random(2.0, 3.5))); 
+        }
+    }
+    
+    update(gydraCenter, nosikPositions) {
+        this.prevPos = this.pos.copy();
+        
+        let toCenter = p5.Vector.sub(gydraCenter, this.pos);
+        let distToCenter = toCenter.mag();
+        
+        if (distToCenter < 38 * baseScale) { 
+            scoreQuants++; 
+            this.lifespan = 0; 
+            return;
+        }
+
+        if (this.isJetActive) {
+            this.jetTimer--;
+            if (this.jetTimer <= 0) this.isJetActive = false;
+        }
+
+        let brownianFactor = map(distToCenter, 0, RED_ZONE_RADIUS, 0.05, 1.0, true);
+        let nAngle = noise(this.noiseSeed) * TWO_PI * 2.5;
+        let noiseForce = p5.Vector.fromAngle(nAngle).mult(this.brownianMag * brownianFactor * baseScale * 1.5); 
+        this.acc.add(noiseForce);
+        this.noiseSeed += this.noiseSpeedInc;
+        
+        let speedBonus = 1.0;
+        let targetR = this.baseR;
+
+        if (distToCenter < RED_ZONE_RADIUS) {
+            let redZoneProximity = map(distToCenter, 0, RED_ZONE_RADIUS, 1, 0);
+            let rushPull = pow(redZoneProximity, 1.2) * 0.45 * baseScale;
+            this.acc.add(toCenter.copy().normalize().mult(rushPull));
+            speedBonus += redZoneProximity * 0.6;
+            
+            targetR = this.baseR * map(distToCenter, 0, RED_ZONE_RADIUS, 0.6, 1.0);
+        } else if (distToCenter < HYDRA_NA_RADIUS) {
+            let hydraNaProximity = map(distToCenter, RED_ZONE_RADIUS, HYDRA_NA_RADIUS, 1, 0);
+            let hydraPullMag = pow(hydraNaProximity, 1.8) * 0.08 * baseScale;
+            this.acc.add(toCenter.copy().normalize().mult(hydraPullMag));
+        }
+        
+        // Погоня и локальный LY страх
+        if (nosikPositions.length > 0) {
+            let closestNosik = null;
+            let minD = 999999;
+            
+            for (let nosikPos of nosikPositions) {
+                let d = p5.Vector.dist(this.pos, nosikPos);
+                if (d < minD) {
+                    minD = d;
+                    closestNosik = nosikPos;
+                }
+            }
+            
+            let alarmDistance = 65 * baseScale; 
+            if (closestNosik && minD < alarmDistance) {
+                let fearFactor = map(minD, 0, alarmDistance, 1.0, 0.0);
+                fearFactor = pow(fearFactor, 2); 
+                
+                let escapeVec = p5.Vector.sub(this.pos, closestNosik).normalize();
+                let escapeMag = fearFactor * 5.5 * baseScale; 
+                this.acc.add(escapeVec.mult(escapeMag));
+                
+                speedBonus += fearFactor * 2.2;
+                
+                let compressionFactor = map(fearFactor, 0, 1, 1.0, 0.35);
+                targetR *= compressionFactor;
+            }
+        }
+        
+        this.vel.add(this.acc);
+        this.vel.mult(this.isJetActive ? 0.95 : 0.91); 
+        
+        let activeMaxSpeed = this.nominalSpeed * speedBonus * (this.isJetActive ? 2.2 : 1.0);
+        this.vel.limit(activeMaxSpeed);
+        this.pos.add(this.vel);
+        
+        this.acc.set(0, 0); 
+        
+        if (this.jetRecovery < 1.0) this.jetRecovery += 0.015; 
+        
+        let finalTargetR = max(this.minR, targetR * this.jetRecovery);
+        this.currentR = linterp(this.currentR, finalTargetR, 0.15);
+        
+        let speedFactor = this.vel.mag() / (activeMaxSpeed + 0.01);
+        this.lifespan -= (0.09 + speedFactor * 0.14);
+        
+        let boundX = width / 2 - 20; let boundY = height / 2 - 20;
+        if (this.pos.x < -boundX || this.pos.x > boundX) this.vel.x *= -0.5;
+        if (this.pos.y < -boundY || this.pos.y > boundY) this.vel.y *= -0.5;
+        this.pos.x = constrain(this.pos.x, -boundX, boundX);
+        this.pos.y = constrain(this.pos.y, -boundY, boundY);
+    }
+    
+    isDead() { return this.lifespan <= 0; }
+    
+    display() {
+        let currentAlpha = map(this.lifespan, 0, this.maxLifespan, 0, 210);
+        if (currentAlpha < 0) currentAlpha = 0;
+        
+        let trailCol = getCyberBioColor(this.typeFactor * 0.8, currentAlpha * 0.23);
+        stroke(trailCol);
+        strokeWeight(this.currentR * 0.38); 
+        line(this.prevPos.x, this.prevPos.y, this.pos.x, this.pos.y);
+        
+        noStroke();
+        fill(getCyberBioColor(this.typeFactor, currentAlpha));
+        ellipse(this.pos.x, this.pos.y, this.currentR * 2);
+        
+        if (this.currentR <= this.minR * 1.1) {
+            fill(255, 70, 70, currentAlpha * 1.5); 
+            ellipse(this.pos.x, this.pos.y, this.currentR * 0.4);
+        } else {
+            fill(220, 255, 255, currentAlpha * 1.3);
+            ellipse(this.pos.x, this.pos.y, this.currentR * 0.25);
+        }
+    }
+}
+
+
+// --- КЛАСС ЩУПАЛЬЦА ---
+class Tentacle {
+    constructor(angle, length = 24) {
+        this.segments = [];
+        this.numSegments = length;
+        
+        let v = p5.Vector.fromAngle(angle);
+        this.baseAngle = v.heading(); 
+        this.isFlashActive = false;
+        this.isStriking = false; 
+        
+        this.smoothedPullForce = createVector(0, 0);
+        this.assignedIntruder = null; 
+        this.targetLockTimer = 0; 
+        
+        this.smoothedTarget = p5.Vector.fromAngle(this.baseAngle).mult(200 * baseScale);
+        
+        this.totalBaseLength = 0;
+        for (let i = 0; i < this.numSegments; i++) {
+            let baseR = map(i, 0, this.numSegments - 1, 20, 3.2) * baseScale;
+            this.totalBaseLength += baseR * 0.68;
+        }
+        
+        for (let i = 0; i < this.numSegments; i++) {
+            let baseR = map(i, 0, this.numSegments - 1, 20, 3.2) * baseScale;
+            let baseLen = baseR * 0.68;
+            let progress = i / (this.numSegments - 1);
+            let initialDist = progress * this.totalBaseLength * 0.5; 
+            let startPos = p5.Vector.fromAngle(this.baseAngle).mult(initialDist);
+            
+            this.segments.push({
+                pos: startPos, 
+                r0: baseR,
+                currentR: baseR,
+                baseLen: baseLen, 
+                len: baseLen      
+            });
+        }
+    }
+    
+    recalculateSizes() {
+        this.totalBaseLength = 0;
+        for (let i = 0; i < this.numSegments; i++) {
+            let baseR = map(i, 0, this.numSegments - 1, 20, 3.2) * baseScale;
+            this.segments[i].r0 = baseR;
+            this.segments[i].baseLen = baseR * 0.68;
+            this.segments[i].len = this.segments[i].baseLen;
+            this.totalBaseLength += this.segments[i].baseLen;
+        }
+    }
+    
+    assignIntruder(target) { 
+        this.assignedIntruder = target; 
+        if (target) this.targetLockTimer = 60; 
+    }
+    
+    updateKinematics(fixedBasePos, allParticles, anyIntrudersInRedZone) {
+        let nosik = this.segments[this.numSegments - 1];
+        let currentPullForce = createVector(0, 0);
+        
+        let closestTarget = null;
+        let minDist = 999999;
+        let attackZoneRadius = 450 * baseScale; 
+        let strikeZoneRadius = 260 * baseScale; 
+        
+        let isControlledByCore = false;
+
+        if (this.assignedIntruder && allParticles.includes(this.assignedIntruder)) {
+            this.targetLockTimer--;
+            isControlledByCore = true;
+            let t = this.assignedIntruder;
+            let dToNosik = p5.Vector.dist(nosik.pos, t.pos);
+            let dToCenter = t.pos.mag();
+            
+            closestTarget = t;
+            minDist = dToNosik;
+            
+            let rFactor = map(dToCenter, 0, RED_ZONE_RADIUS, 55.0, 15.0); 
+            let attentionWeight = (t.currentR * 18) * rFactor;
+            
+            let pullVec = p5.Vector.sub(t.pos, nosik.pos).setMag(attentionWeight);
+            currentPullForce.add(pullVec);
+            
+            if (this.targetLockTimer <= 0 && dToNosik > strikeZoneRadius) {
+                this.assignedIntruder = null; 
+            }
+        } else {
+            this.assignedIntruder = null; 
+            this.targetLockTimer = 0;
+            
+            for (let t of allParticles) {
+                let dToNosik = p5.Vector.dist(nosik.pos, t.pos);
+                if (dToNosik < minDist) {
+                    minDist = dToNosik;
+                    closestTarget = t;
+                }
+                if (dToNosik < attackZoneRadius && dToNosik > 2) {
+                    let gravityFactor = (t.baseR * 10.0) / (pow(dToNosik / 75, 2) + 1.0);
+                    let pullVec = p5.Vector.sub(t.pos, nosik.pos).setMag(gravityFactor);
+                    currentPullForce.add(pullVec);
+                }
+            }
+        }
+        
+        let responseSpeed = isControlledByCore ? 0.42 : 0.15;
+        this.smoothedPullForce.x = linterp(this.smoothedPullForce.x, currentPullForce.x, responseSpeed);
+        this.smoothedPullForce.y = linterp(this.smoothedPullForce.y, currentPullForce.y, responseSpeed);
+        this.smoothedPullForce.limit(isControlledByCore ? 40 * baseScale : 20 * baseScale);
+        
+        let homeVec = p5.Vector.fromAngle(this.baseAngle).mult(this.totalBaseLength).add(fixedBasePos);
+        
+        if (!anyIntrudersInRedZone && !this.isStriking && !isControlledByCore) {
+            let extAngle = this.baseAngle + sin(frameCount * 0.012 + this.baseAngle * 3) * 0.16;
+            let repulsionDist = this.totalBaseLength * 1.55; 
+            homeVec = p5.Vector.fromAngle(extAngle).mult(repulsionDist).add(fixedBasePos);
+        }
+        
+        let tx = homeVec.x + this.smoothedPullForce.x * 28;
+        let ty = homeVec.y + this.smoothedPullForce.y * 28;
+        
+        this.isStriking = false;
+        this.isFlashActive = false;
+        
+        if (closestTarget && minDist < strikeZoneRadius) {
+            this.isStriking = true; 
+            
+            let leadFactor = map(minDist, 0, strikeZoneRadius, 0.4, 1.5); 
+            let targetX = closestTarget.pos.x + closestTarget.vel.x * leadFactor;
+            let targetY = closestTarget.pos.y + closestTarget.vel.y * leadFactor;
+            
+            this.smoothedTarget.x = linterp(this.smoothedTarget.x, targetX, 0.45);
+            this.smoothedTarget.y = linterp(this.smoothedTarget.y, targetY, 0.45);
+            
+            tx = this.smoothedTarget.x;
+            ty = this.smoothedTarget.y;
+            
+            let strikeDistance = (nosik.currentR + closestTarget.currentR) * 1.35;
+            if (minDist < strikeDistance) {
+                let idx = allParticles.indexOf(closestTarget);
+                if (idx > -1) {
+                    allParticles.splice(idx, 1); 
+                    this.isFlashActive = true;     
+                    scoreGydra++; 
+                }
+                this.isStriking = false;
+                this.assignedIntruder = null;
+                this.targetLockTimer = 0;
+            }
+        } else {
+            this.smoothedTarget.x = linterp(this.smoothedTarget.x, tx, 0.15);
+            this.smoothedTarget.y = linterp(this.smoothedTarget.y, ty, 0.15);
+            tx = this.smoothedTarget.x;
+            ty = this.smoothedTarget.y;
+        }
+        
+        let targetVec = createVector(tx, ty);
+        
+        for (let i = this.numSegments - 1; i >= 0; i--) {
+            let seg = this.segments[i];
+            
+            if (this.isStriking) {
+                let massElasticityFactor = map(seg.currentR, 3.2 * baseScale, 20 * baseScale, 1.3, 1.02);
+                seg.len = linterp(seg.len, seg.baseLen * massElasticityFactor, 0.25);
+            } else {
+                seg.len = linterp(seg.len, seg.baseLen, 0.07); 
+            }
+            
+            let dV = p5.Vector.sub(targetVec, seg.pos);
+            
+            let huntingSpeed = map(i, 0, this.numSegments - 1, 0.05, 0.45);
+            if (this.isStriking) {
+                let closureFactor = map(minDist, 0, strikeZoneRadius, 0.95, 0.35, true);
+                closureFactor = pow(closureFactor, 2); 
+                huntingSpeed = map(i, 0, this.numSegments - 1, 0.25, 0.82 + closureFactor * 0.16); 
+            }
+            if (this.isFlashActive) huntingSpeed = 0.99;
+            
+            seg.pos.add(dV.mult(huntingSpeed));
+            
+            let currentVectorFromBase = p5.Vector.sub(seg.pos, fixedBasePos);
+            let currentRadius = currentVectorFromBase.mag();
+            let currentAngle = currentVectorFromBase.heading(); 
+            
+            let angleDiff = this.baseAngle - currentAngle;
+            while (angleDiff < -PI) angleDiff += TWO_PI;
+            while (angleDiff > PI) angleDiff -= TWO_PI;
+            
+            let progress = i / (this.numSegments - 1);
+            
+            let maxTension = (this.isStriking || isControlledByCore) ? 0.015 : 0.005;
+            let polarTension = map(pow(1 - progress, 2.2), 0, 1, 0.0003, maxTension);
+            
+            let newAngle = currentAngle + angleDiff * polarTension;
+            seg.pos = p5.Vector.fromAngle(newAngle).mult(currentRadius).add(fixedBasePos);
+            
+            if (this.isStriking) {
+                seg.currentR = linterp(seg.currentR, seg.r0 * map(progress, 0, 1, 0.85, 0.38), 0.2);
+            } else {
+                seg.currentR = linterp(seg.currentR, seg.r0, 0.08);
+            }
+            
+            let dir = p5.Vector.sub(targetVec, seg.pos).normalize();
+            targetVec = p5.Vector.sub(seg.pos, dir.mult(seg.len));
+        }
+    }
+    
+    constrainJoints(fixedBasePos) {
+        this.segments[0].pos.set(fixedBasePos.x, fixedBasePos.y);
+        for (let i = 1; i < this.numSegments; i++) {
+            let prev = this.segments[i - 1];
+            let curr = this.segments[i];
+            let dir = p5.Vector.sub(curr.pos, prev.pos).normalize();
+            curr.pos = p5.Vector.add(prev.pos, dir.mult(prev.len));
+        }
+    }
+    
+    display() {
+        let isControlled = this.assignedIntruder !== null;
+        for (let i = 0; i < this.numSegments; i++) {
+            let seg = this.segments[i];
+            let factor = map(seg.currentR, 20 * baseScale, 3.2 * baseScale, 0.1, 0.8);
+            factor = constrain(factor, 0, 1);
+            
+            let baseAlpha = this.isStriking ? 230 : 120;
+            let abb = 0.75 * baseScale;
+            
+            if (this.isFlashActive) {
+                noStroke(); fill(210, 255, 245, 170); ellipse(seg.pos.x, seg.pos.y, seg.currentR * 2);
+                stroke(255); noFill(); ellipse(seg.pos.x, seg.pos.y, seg.currentR * 2);
+            } else {
+                noStroke();
+                fill(1, 10, 40, baseAlpha * 0.35); ellipse(seg.pos.x, seg.pos.y, seg.currentR * 2);
+                
+                let innerCol = isControlled ? color(0, 240, 180, baseAlpha * 0.4) : getCyberBioColor(factor, baseAlpha * 0.3);
+                fill(innerCol);
+                ellipse(seg.pos.x, seg.pos.y, seg.currentR * 1.1);
+                
+                fill(210, 255, 250, baseAlpha * 0.4); ellipse(seg.pos.x, seg.pos.y, seg.currentR * 0.22);
+                
+                noFill(); stroke(0, 15, 80, baseAlpha * 0.4); strokeWeight(1.0 * baseScale);
+                ellipse(seg.pos.x - abb, seg.pos.y + abb, seg.currentR * 2);
+                
+                let edgeCol = isControlled ? color(0, 220, 200, baseAlpha) : getCyberBioColor(factor, baseAlpha);
+                stroke(edgeCol); ellipse(seg.pos.x, seg.pos.y, seg.currentR * 2);
+            }
+        }
+    }
+}
+
+
+// --- КЛАСС ЦЕНТРАЛЬНОГО ТЕЛА ГИДРЫ ---
+class Gydra {
+    constructor(x, y) {
+        this.pos = createVector(x, y); 
+        this.tentacles = [];
+        this.hours = [0, 6, 2, 8, 11, 5]; 
+        this.updateDimensions();
+        
+        for (let i = 0; i < NUM_TENTACLES; i++) {
+            let angle = -HALF_PI + radians(this.hours[i] * 30);
+            this.tentacles.push(new Tentacle(angle));
+        }
+    }
+    
+    updateDimensions() { this.r = 38 * baseScale; }
+    
+    reposition(x, y) {
+        this.pos.set(x, y);
+        this.updateDimensions();
+        this.tentacles.forEach(t => t.recalculateSizes());
+    }
+    
+    update(targetParticles) {
+        this.updateDimensions();
+        this.dynamicR = this.r + sin(frameCount * 0.015) * (1.2 * baseScale); 
+        
+        let basePositions = [];
+        for (let i = 0; i < NUM_TENTACLES; i++) {
+            let angle = -HALF_PI + radians(this.hours[i] * 30);
+            basePositions.push(p5.Vector.fromAngle(angle).mult(this.dynamicR).add(this.pos));
+        }
+        
+        let intruders = [];
+        let anyIntrudersInRedZone = false;
+        for (let t of targetParticles) {
+            if (t.pos.mag() < RED_ZONE_RADIUS) {
+                intruders.push(t);
+                anyIntrudersInRedZone = true;
+            }
+        }
+        
+        for (let intruder of intruders) {
+            let alreadyTargeted = this.tentacles.some(t => t.assignedIntruder === intruder);
+            if (alreadyTargeted) continue; 
+            
+            let closestTentacle = null;
+            let minD = 999999;
+            
+            for (let tent of this.tentacles) {
+                if (tent.assignedIntruder === null || tent.targetLockTimer <= 0) {
+                    let d = p5.Vector.dist(tent.segments[0].pos, intruder.pos);
+                    if (d < minD) {
+                        minD = d;
+                        closestTentacle = tent;
+                    }
+                }
+            }
+            if (closestTentacle) { 
+                closestTentacle.assignIntruder(intruder); 
+            }
+        }
+        
+        for (let i = 0; i < NUM_TENTACLES; i++) {
+            this.tentacles[i].updateKinematics(basePositions[i], targetParticles, anyIntrudersInRedZone);
+        }
+        
+        for (let i = 0; i < NUM_TENTACLES; i++) {
+            this.tentacles[i].constrainJoints(basePositions[i]);
+        }
+        
+        this.resolveTentacleCollisions();
+        this.resolveBodyCollisions();
+        
+        for (let i = 0; i < NUM_TENTACLES; i++) {
+            this.tentacles[i].constrainJoints(basePositions[i]);
+        }
+    }
+    
+    resolveTentacleCollisions() {
+        for (let t1 = 0; t1 < NUM_TENTACLES; t1++) {
+            for (let t2 = t1 + 1; t2 < NUM_TENTACLES; t2++) {
+                let tent1 = this.tentacles[t1]; let tent2 = this.tentacles[t2];
+                for (let i = 2; i < tent1.numSegments; i++) {
+                    for (let j = 2; j < tent2.numSegments; j++) {
+                        let seg1 = tent1.segments[i]; let seg2 = tent2.segments[j];
+                        let d = p5.Vector.dist(seg1.pos, seg2.pos);
+                        let minContactDist = (seg1.currentR + seg2.currentR) * 1.15;
+                        if (d < minContactDist && d > 0) {
+                            let overlap = minContactDist - d;
+                            let compressForce = map(seg1.currentR, 3.2 * baseScale, 20 * baseScale, 0.25, 0.03);
+                            seg1.len -= overlap * compressForce; seg1.len = max(seg1.len, seg1.baseLen * 0.65); 
+                            let compressForce2 = map(seg2.currentR, 3.2 * baseScale, 20 * baseScale, 0.25, 0.03);
+                            seg2.len -= overlap * compressForce2; seg2.len = max(seg2.len, seg2.baseLen * 0.65);
+                            let pushVec = p5.Vector.sub(seg1.pos, seg2.pos).normalize().mult(overlap * 0.45);
+                            seg1.pos.add(pushVec); 
+                            seg2.pos.sub(pushVec); 
+                        }
+                    }
+                }
+            }
+        }
+    }
+    
+    resolveBodyCollisions() {
+        for (let t = 0; t < NUM_TENTACLES; t++) {
+            let tent = this.tentacles[t];
+            for (let i = 1; i < tent.numSegments; i++) {
+                let seg = tent.segments[i];
+                let d = p5.Vector.dist(this.pos, seg.pos);
+                let minCoreDist = this.dynamicR * 1.2 + seg.currentR; 
+                if (d < minCoreDist && d > 0) {
+                    let overlap = minCoreDist - d;
+                    let pushVec = p5.Vector.sub(seg.pos, this.pos).normalize().mult(overlap);
+                    seg.pos.add(pushVec);
+                }
+            }
+        }
+    }
+    
+    getNosikPositions() { return this.tentacles.map(t => t.segments[t.numSegments - 1].pos); }
+    
+    display() {
+        for (let t of this.tentacles) { t.display(); }
+        
+        let slowRot = frameCount * 0.0025; 
+        let anyStrike = this.tentacles.some(t => t.isStriking);
+        let anyFlash = this.tentacles.some(t => t.isFlashActive);
+        
+        let coreStateAlpha = anyStrike ? 210 : 125;
+        let mainCipherColor = anyFlash ? color(200, 255, 245) : (anyStrike ? color(0, 240, 180, coreStateAlpha) : color(0, 185, 210, coreStateAlpha));
+        
+        push(); rotate(slowRot);
+        for (let i = 0; i < 12; i++) {
+            let ang = (TWO_PI / 12) * i;
+            let petalX = cos(ang) * (this.dynamicR * 0.5); let petalY = sin(ang) * (this.dynamicR * 0.5);
+            let petalR = this.dynamicR * 1.1; 
+            noStroke(); fill(1, 10, 40, 16); ellipse(petalX, petalY, petalR);
+            stroke(0, 30, 100, 30); strokeWeight(1.0 * baseScale); noFill(); ellipse(petalX, petalY, petalR);
+        } pop();
+        
+        push(); rotate(-slowRot * 1.4);
+        for (let i = 0; i < 6; i++) {
+            let ang = (TWO_PI / 6) * i;
+            let satX = cos(ang) * (this.dynamicR * 0.65); let satY = sin(ang) * (this.dynamicR * 0.65);
+            let satR = this.dynamicR * 0.45;
+            noStroke(); fill(0, 20, 85, 25); ellipse(satX, satY, satR);
+            stroke(0, 135, 190, 80); strokeWeight(1.1 * baseScale); noFill(); ellipse(satX, satY, satR);
+            fill(0, 215, 235, 55); noStroke(); ellipse(satX, satY, satR * 0.2);
+        } pop();
+        
+        stroke(0, 110, 195, 110); strokeWeight(1.5 * baseScale); noFill(); ellipse(this.pos.x, this.pos.y, this.dynamicR * 1.3);
+        stroke(mainCipherColor); strokeWeight(1.2 * baseScale); fill(1, 4, 12, 235); ellipse(this.pos.x, this.pos.y, this.dynamicR * 0.65);
+        
+        stroke(0, 195, 210, 35); strokeWeight(1);
+        line(this.pos.x - this.dynamicR*0.3, this.pos.y, this.pos.x + this.dynamicR*0.3, this.pos.y);
+        line(this.pos.x, this.pos.y - this.dynamicR*0.3, this.pos.x, this.pos.y + this.dynamicR*0.3);
+
+        noStroke(); fill(mainCipherColor);
+        let pulseCoreR = (this.dynamicR * 0.22) + sin(frameCount * 0.1) * (1.2 * baseScale);
+        ellipse(this.pos.x, this.pos.y, max(2, pulseCoreR));
+        
+        if (anyFlash) { fill(240, 255, 255, 185); ellipse(this.pos.x, this.pos.y, this.dynamicR * 0.4); }
+    }
+}
+
+// --- ИНТЕРФЕЙС ПАНЕЛИ GYDRA SLARK ---
+function drawSlarkInterface() {
+    push();
+    textAlign(CENTER, TOP);
+    textFont('Courier New');
+    
+    fill(0, 145, 195); 
+    textSize(16); 
+    textStyle(BOLD);
+    text("∴ GYDRA SLARK ∴", width / 2, 14);
+    
+    textSize(12); 
+    textStyle(BOLD);
+    let barY = 38;
+    
+    let catchLabel = "CATCH: ";
+    let catchVal = scoreGydra.toString();
+    let passLabel = "  PASS: ";
+    let passVal = scoreQuants.toString();
+    
+    let wCatchLbl = textWidth(catchLabel);
+    let wCatchVal = textWidth(catchVal);
+    let wPassLbl = textWidth(passLabel);
+    let wPassVal = textWidth(passVal);
+    
+    let totalW = wCatchLbl + wCatchVal + wPassLbl + wPassVal;
+    let startX = width / 2 - totalW / 2;
+    
+    textAlign(LEFT, TOP);
+    
+    fill(135, 240, 255); 
+    text(catchLabel, startX, barY); 
+    startX += wCatchLbl;
+    
+    fill(255, 135, 0); 
+    text(catchVal, startX, barY); 
+    startX += wCatchVal;
+    
+    fill(135, 240, 255); 
+    text(passLabel, startX, barY); 
+    startX += wPassLbl;
+    
+    fill(255, 135, 0); 
+    text(passVal, startX, barY);
+    pop();
+}
+</script>
+
+</body>
+</html>
